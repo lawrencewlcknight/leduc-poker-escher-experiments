@@ -86,6 +86,7 @@ def make_escher_solver(
         value_network_train_steps=int(config["value_network_train_steps"]),
         check_exploitability_every=int(config["check_exploitability_every"]),
         compute_exploitability=bool(config["compute_exploitability"]),
+        chance_value_mode=str(config.get("chance_value_mode", "network")),
         reinitialize_regret_networks=bool(config["reinitialize_regret_networks"]),
         reinitialize_value_network=bool(config["reinitialize_value_network"]),
         save_average_policy_memories=config.get("save_average_policy_memories"),
@@ -178,6 +179,11 @@ def make_escher_solver(
     if execution_backend == "sequential":
         return ESCHERSolver(game, **solver_kwargs)
     if execution_backend == "ray_parallel":
+        if solver_kwargs["chance_value_mode"].lower() != "network":
+            raise ValueError(
+                "chance_value_mode='expectation' currently requires the "
+                "sequential execution_backend; Ray workers do not propagate it"
+            )
         from .parallel_solver import ParallelESCHERSolver
 
         return ParallelESCHERSolver(

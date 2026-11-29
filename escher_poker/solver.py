@@ -134,6 +134,7 @@ class ESCHERSolver(policy.Policy):
                  regret_memory_capacity: int = None,
                  value_memory_capacity: int = None,
                  value_validation_memory_capacity: int = None,
+                 chance_value_mode: str = "network",
                  *args, **kwargs):
         """Initialize the ESCHER algorithm.
 
@@ -216,6 +217,10 @@ class ESCHERSolver(policy.Policy):
             ``"fixed_utility_scale"`` processing.
           regret_target_ema_decay: Decay applied to the persistent first and
             second target moments used by ``"ema_std"`` processing.
+          chance_value_mode: ``"network"`` preserves direct history-value
+            prediction at chance nodes. ``"expectation"`` instead averages
+            predictions after chance outcomes using their probabilities,
+            recursively resolving chance nodes before querying the critic.
           average_policy_weighting: Weighting scheme for supervised
             average-policy regression samples. ``"linear"`` applies the
             standard CFR iteration weighting; ``"uniform"`` gives each sampled
@@ -228,6 +233,11 @@ class ESCHERSolver(policy.Policy):
         all_players = list(range(game.num_players()))
         super().__init__(game, all_players)
         self._game = game
+        self._chance_value_mode = str(chance_value_mode).lower()
+        if self._chance_value_mode not in {"network", "expectation"}:
+            raise ValueError("chance_value_mode must be 'network' or 'expectation'")
+        self._chance_value_expansions = 0
+        self._value_network_evaluations = 0
         self._save_policy_weights = save_policy_weights
         self._compute_exploitability = bool(compute_exploitability)
         self._play_against_random = play_against_random
@@ -1043,6 +1053,13 @@ class ESCHERSolver(policy.Policy):
     def get_num_nodes(self):
         return self._nodes_visited
 
+    def get_value_evaluation_diagnostics(self):
+        """Return critic work counters, separate from sampled traversal nodes."""
+        return {
+            "chance_value_expansions": int(self._chance_value_expansions),
+            "value_network_evaluations": int(self._value_network_evaluations),
+        }
+
     def get_last_solve_summary(self):
         """Return termination metadata for the most recent ``solve`` call."""
         if self._last_solve_summary is None:
@@ -1233,6 +1250,7 @@ class ESCHERSolver(policy.Policy):
         max_wall_clock_seconds=None,
         exclude_post_iteration_callback_time=False,
         fit_final_policy=True,
+        max_nodes_touched=None,
     ):
         """Run ESCHER training and collect thesis-style diagnostics.
 
@@ -1264,6 +1282,10 @@ class ESCHERSolver(policy.Policy):
           fit_final_policy: Whether to fit the average-policy network after
             the timed/iteration-limited learner loop. Disable this when a
             frozen reservoir will be fitted by an independent evaluator.
+          max_nodes_touched: Optional positive cumulative sampled-node budget.
+            Stop after the first complete solve pass reaching this count, so
+            both players finish their updates. Includes the initial traversal
+            and value-validation traversals, but excludes extra critic calls.
 
         Returns:
           regret_losses: dict[player -> list[float]]
@@ -1293,6 +1315,14 @@ class ESCHERSolver(policy.Policy):
                 raise ValueError(
                     "max_wall_clock_seconds must be positive and finite"
                 )
+        if max_nodes_touched is not None:
+            if (
+                isinstance(max_nodes_touched, (bool, np.bool_))
+                or not isinstance(max_nodes_touched, (int, np.integer))
+                or max_nodes_touched <= 0
+            ):
+                raise ValueError("max_nodes_touched must be a positive integer")
+            max_nodes_touched = int(max_nodes_touched)
 
         regret_losses = collections.defaultdict(list)
         value_losses = []
@@ -1627,6 +1657,13 @@ class ESCHERSolver(policy.Policy):
                                 time.perf_counter() - callback_started
                             )
 
+                    if (
+                        max_nodes_touched is not None
+                        and self.get_num_nodes() >= max_nodes_touched
+                    ):
+                        termination_reason = "node_limit"
+                        break
+
         active_training_seconds = (
             time.perf_counter()
             - solve_start_monotonic
@@ -1640,6 +1677,12 @@ class ESCHERSolver(policy.Policy):
         self._last_solve_summary = {
             "termination_reason": termination_reason,
             "hit_wall_clock_limit": termination_reason == "wall_clock_limit",
+            "hit_node_limit": termination_reason == "node_limit",
+            "node_budget": max_nodes_touched,
+            "node_budget_overshoot": (
+                None if max_nodes_touched is None
+                else int(max(0, self.get_num_nodes() - max_nodes_touched))
+            ),
             "wall_clock_budget_seconds": max_wall_clock_seconds,
             "active_training_seconds": float(active_training_seconds),
             "excluded_post_iteration_callback_seconds": float(
@@ -2392,19 +2435,23 @@ class ESCHERSolver(policy.Policy):
         return regrets.numpy(), matched_regrets.numpy()
 
     def _estimate_value_from_hist(self, state, player, last_action=0):
-        """Returns an info state policy by applying regret-matching.
+        """Estimate the history value for a player, with exact terminal payoffs.
 
-        Args:
-          state: Current OpenSpiel game state.
-          player: (int) Player index over which to compute regrets.
-
-        Returns:
-          1. (np-array) regret values for info state actions indexed by action.
-          2. (np-array) Matched regrets, prob for actions indexed by action.
+        In expectation mode, resolve chance with the game's probabilities
+        before querying the player-0 critic. This performs no sampling and
+        does not count additional critic work as sampled traversal nodes.
         """
         state = state.clone()
         if state.is_terminal():
             return state.player_return(player)
+        if self._chance_value_mode == "expectation" and state.is_chance_node():
+            self._chance_value_expansions += 1
+            return sum(
+                probability * self._estimate_value_from_hist(
+                    state.child(action), player, last_action=action
+                )
+                for action, probability in state.chance_outcomes()
+            )
 
         hist_state = np.append(state.information_state_tensor(0), state.information_state_tensor(1))
 
@@ -2412,6 +2459,7 @@ class ESCHERSolver(policy.Policy):
         hist_state = tf.constant(hist_state, dtype=tf.float32)
         legal_actions_mask = tf.constant(
             state.legal_actions_mask(player), dtype=tf.float32)
+        self._value_network_evaluations += 1
         estimated_value = self._get_estimated_value(hist_state, legal_actions_mask)
         if player == 1:
             estimated_value = -estimated_value
@@ -2933,6 +2981,7 @@ class ESCHERSolver(policy.Policy):
         ckpt = {
             # Training progress
             "iteration": int(getattr(self, "_iteration", 0)),
+            "value_evaluation_diagnostics": self.get_value_evaluation_diagnostics(),
 
             # Network weights
             "policy_weights": self.get_policy_weights(),
@@ -2978,6 +3027,7 @@ class ESCHERSolver(policy.Policy):
             "meta": {
                 "num_players": int(self._num_players),
                 "num_actions": int(self._num_actions),
+                "chance_value_mode": self._chance_value_mode,
                 "regret_network_output_mode": self._regret_network_output_mode,
                 "regret_target_baseline": self._regret_target_baseline,
                 "regret_target_processing": self._regret_target_processing,
@@ -3049,6 +3099,13 @@ class ESCHERSolver(policy.Policy):
         # ----- restore iteration counter -----
         if "iteration" in ckpt:
             self.set_iteration(int(ckpt["iteration"]))
+        value_diagnostics = ckpt.get("value_evaluation_diagnostics", {})
+        self._chance_value_expansions = int(
+            value_diagnostics.get("chance_value_expansions", 0)
+        )
+        self._value_network_evaluations = int(
+            value_diagnostics.get("value_network_evaluations", 0)
+        )
 
         # ----- restore weights (IMPORTANT: set both infer + train copies) -----
         if "regret_weights" in ckpt:

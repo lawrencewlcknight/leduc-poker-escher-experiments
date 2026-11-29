@@ -112,7 +112,8 @@ The repository is organised so that each experiment can be run independently whi
 │       ├── escher_paper_hyperparameter_distillation_audit/ # Experiment 46
 │       ├── escher_large_regret_reservoir_distillation_audit/ # Experiment 47
 │       ├── escher_all_large_memory_distillation_audit/ # Experiment 48
-│       └── escher_paper_36h_trajectory/           # Experiment 49
+│       ├── escher_paper_36h_trajectory/           # Experiment 49
+│       └── escher_chance_value_ablation/         # Experiment 50
 ├── docs/
 │   └── OUTPUT_CONVENTIONS.md
 ├── notebooks/                                        # Original notebook archive
@@ -128,6 +129,14 @@ The repository is organised so that each experiment can be run independently whi
 ```
 
 ## Experiments
+
+### 50. Chance-state value correction (single-seed screen)
+
+[`experiments/leduc_poker/escher_chance_value_ablation/`](experiments/leduc_poker/escher_chance_value_ablation/README.md)
+compares the retained Experiment 49 learner with probability-weighted
+post-deal critic values. Both arms use seed 1234 and five million sampled
+training nodes, with deferred grouped policy fitting and exact exploitability
+curves. All other learner settings are held fixed.
 
 ### 1. Leduc poker ESCHER multi-seed baseline
 
