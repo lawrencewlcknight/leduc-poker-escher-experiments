@@ -216,6 +216,14 @@ def run_evaluation(root: Path, arm: str, seed: int, *, smoke: bool = False) -> l
     config = build_config(arm, smoke=smoke)
     source = root / arm / "training"
     destination = root / arm / "evaluation"
+    return evaluate_checkpoints(source, destination, config, seed)
+
+
+def evaluate_checkpoints(
+    source: Path, destination: Path, config: dict, seed: int,
+) -> list[dict]:
+    """Extract and evaluate frozen policies without running the source learner."""
+    arm = config["arm"]
     training = read_json(source / "TRAINING_SUCCESS.json")
     _verify_identity(training, config, seed, source_provenance())
     manifest = verify_training_artifacts(source, training)

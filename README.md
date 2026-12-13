@@ -113,7 +113,8 @@ The repository is organised so that each experiment can be run independently whi
 │       ├── escher_large_regret_reservoir_distillation_audit/ # Experiment 47
 │       ├── escher_all_large_memory_distillation_audit/ # Experiment 48
 │       ├── escher_paper_36h_trajectory/           # Experiment 49
-│       └── escher_chance_value_ablation/         # Experiment 50
+│       ├── escher_chance_value_ablation/         # Experiment 50
+│       └── escher_chance_corrected_36h/          # Experiment 51
 ├── docs/
 │   └── OUTPUT_CONVENTIONS.md
 ├── notebooks/                                        # Original notebook archive
@@ -129,6 +130,15 @@ The repository is organised so that each experiment can be run independently whi
 ```
 
 ## Experiments
+
+### 51. Five-seed, 36-hour chance-corrected ESCHER
+
+[`experiments/leduc_poker/escher_chance_corrected_36h/`](experiments/leduc_poker/escher_chance_corrected_36h/README.md)
+extends Experiment 50's corrected learner to five fixed seeds, each receiving
+36 active training hours on its own `n2-standard-4` VM (4 vCPUs, 16 GiB).
+Six-hour snapshots and the final endpoint receive deferred policy fitting and
+exact neural/empirical exploitability evaluation. The launcher freezes the
+source, requires a matching cloud smoke, and schedules five independent workers.
 
 ### 50. Chance-state value correction (single-seed screen)
 

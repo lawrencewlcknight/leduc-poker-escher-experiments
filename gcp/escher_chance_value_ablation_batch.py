@@ -44,10 +44,13 @@ def source_files(root: Path) -> list[Path]:
     return sorted(paths)
 
 
-def freeze_source(root: Path, destination: Path) -> dict:
-    required = root / "experiments/leduc_poker/escher_chance_value_ablation/run.py"
+def freeze_source(
+    root: Path, destination: Path, *, experiment_id: int = 50,
+    required_module: str = MODULE,
+) -> dict:
+    required = root / (required_module.replace(".", "/") + ".py")
     if not required.is_file():
-        raise ValueError("Experiment 50 run.py must exist before preparing its source snapshot")
+        raise ValueError(f"Experiment {experiment_id} run.py must exist before preparing its source snapshot")
     payloads = {str(path.relative_to(root)): path.read_bytes() for path in source_files(root)}
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     status = subprocess.check_output(
@@ -56,7 +59,7 @@ def freeze_source(root: Path, destination: Path) -> dict:
     ).splitlines()
     manifest = {
         "schema_version": 1,
-        "experiment_id": 50,
+        "experiment_id": experiment_id,
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "repository_commit": commit,
         "source_kind": "working_tree_snapshot_including_uncommitted_source",
