@@ -138,7 +138,7 @@ extends Experiment 50's corrected learner to five fixed seeds, each receiving
 36 active training hours on its own `n2-standard-4` VM (4 vCPUs, 16 GiB).
 Six-hour snapshots and the final endpoint receive deferred policy fitting and
 exact neural/empirical exploitability evaluation. The launcher freezes the
-source, requires a matching cloud smoke, and schedules five independent workers.
+source and directly submits five independent workers without a cloud smoke job.
 
 ### 50. Chance-state value correction (single-seed screen)
 

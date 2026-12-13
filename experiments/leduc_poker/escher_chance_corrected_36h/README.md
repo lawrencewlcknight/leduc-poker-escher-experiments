@@ -47,7 +47,7 @@ holdout. Hardware differs from the earlier eight-vCPU runs: compare actual
 sampled nodes as well as training time. Do not infer matched compute budgets
 from equal elapsed training hours across VM sizes.
 
-## Local validation
+## Optional local validation
 
 Use Python 3.9 with the pinned `requirements.txt` and `requirements-dev.txt`:
 
@@ -79,7 +79,9 @@ For full local workers, omit `--smoke` and use separate `--stage train` and
 
 Run from the repository root. Preparation is local and creates no cloud resources.
 It packages the working-tree source, including uncommitted experiment code,
-and writes SHA-256 manifests, `smoke_job.json`, and `production_job.json`.
+and writes SHA-256 manifests and `production_job.json`. The `run` action uploads
+the prepared source and submits the five production workers directly. No cloud
+smoke job is generated or required; local validation is optional.
 
 ```bash
 export PROJECT_ID=clever-overview-399515
@@ -90,21 +92,17 @@ export RUN_ID="exp51-chance-$(date -u '+%Y%m%d-%H%M%S')"
 export PREPARED_DIR="$PWD/outputs/$RUN_ID-prepared"
 bash gcp/run_escher_chance_corrected_36h.sh dry-run
 
-# Submit one tiny end-to-end smoke on n2-standard-4.
-bash gcp/run_escher_chance_corrected_36h.sh smoke-cloud
-bash gcp/run_escher_chance_corrected_36h.sh status
-
-# After the matching smoke has SUCCEEDED, submit the five production workers.
+# Upload the prepared source and submit the five production workers directly.
 bash gcp/run_escher_chance_corrected_36h.sh run
+bash gcp/run_escher_chance_corrected_36h.sh status
 ```
 
-Production submission requires a successful cloud smoke with the same source
-archive hash. Changed archives/job files require fresh preparation and smoke.
+Production submission verifies the prepared source archive and job checksums
+before upload and submission. Changed archives/job files require fresh preparation.
 Workers install the pinned environment, verify the archive, check the actual
 machine type through instance metadata, save host/runtime details, and upload
 artifacts every five minutes and on exit. A final upload failure fails the task.
-Cloud Logging contains worker stdout/stderr. A tiny smoke validates installation
-and the pipeline; it does not prove full-reservoir peak memory fits in 16 GiB.
+Cloud Logging contains worker stdout/stderr.
 
 No controller VM or separate evaluation VMs are created. Do not resubmit a failed
 training job under the same run ID: partial training snapshots are diagnostic

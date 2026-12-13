@@ -22,10 +22,7 @@ MODULE = "experiments.leduc_poker.escher_chance_corrected_36h.run"
 MAX_RUN_SECONDS = 72 * 3600
 
 
-def worker_script(metadata: dict, *, smoke: bool) -> str:
-    stage = "smoke" if smoke else "production"
-    seeds = SEEDS[:1] if smoke else SEEDS
-    smoke_argument = " --smoke" if smoke else ""
+def worker_script(metadata: dict) -> str:
     q = shlex.quote
     return f'''#!/usr/bin/env bash
 set -Eeuo pipefail
@@ -34,15 +31,15 @@ export CUDA_VISIBLE_DEVICES="" TF_CPP_MIN_LOG_LEVEL=1
 export TF_NUM_INTRAOP_THREADS=4 TF_NUM_INTEROP_THREADS=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1
 export MPLCONFIGDIR=/tmp/exp51-matplotlib XDG_CACHE_HOME=/tmp/exp51-cache
 export UV_CACHE_DIR=/tmp/exp51-uv-cache UV_PYTHON_INSTALL_DIR=/tmp/exp51-uv-python
-SEEDS=({' '.join(str(s) for s in seeds)})
+SEEDS=({' '.join(str(s) for s in SEEDS)})
 TASK_INDEX="${{BATCH_TASK_INDEX:?Missing Batch task index}}"
-[[ "$TASK_INDEX" =~ ^[0-{len(seeds) - 1}]$ ]] || {{ echo "Invalid task index" >&2; exit 2; }}
+[[ "$TASK_INDEX" =~ ^[0-{len(SEEDS) - 1}]$ ]] || {{ echo "Invalid task index" >&2; exit 2; }}
 SEED="${{SEEDS[$TASK_INDEX]}}"
 WORK_ROOT="/workspace/exp51-seed-$SEED"
 REPOSITORY="$WORK_ROOT/repository"
 OUTPUT_ROOT="$WORK_ROOT/output"
 SEED_DIR="$OUTPUT_ROOT/seed_$SEED"
-REMOTE_ROOT={q(metadata['remote_root'] + '/' + stage)}
+REMOTE_ROOT={q(metadata['remote_root'] + '/production')}
 SOURCE_URI={q(metadata['source_uri'])}
 SOURCE_SHA256={q(metadata['archive_sha256'])}
 if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi
@@ -105,21 +102,21 @@ curl --fail --silent --show-error --retry 3 -H 'Metadata-Flavor: Google' \\
 ) &
 UPLOAD_PID=$!
 cd "$REPOSITORY"
-python -m {MODULE} --stage train --seed "$SEED" --output-root "$OUTPUT_ROOT"{smoke_argument}
+python -m {MODULE} --stage train --seed "$SEED" --output-root "$OUTPUT_ROOT"
 # A fresh process releases the learner's TensorFlow/replay memory before fitting policies.
-python -m {MODULE} --stage evaluate --seed "$SEED" --output-root "$OUTPUT_ROOT"{smoke_argument}
+python -m {MODULE} --stage evaluate --seed "$SEED" --output-root "$OUTPUT_ROOT"
 '''
 
 
-def build_job(metadata: dict, *, smoke: bool) -> dict:
-    duration = 7200 if smoke else int(metadata["max_run_seconds"])
-    if not smoke and duration <= TRAINING_SECONDS:
+def build_job(metadata: dict) -> dict:
+    duration = int(metadata["max_run_seconds"])
+    if duration <= TRAINING_SECONDS:
         raise ValueError("The task ceiling must allow installation, checkpoint I/O and deferred fitting")
-    tasks = 1 if smoke else len(SEEDS)
+    tasks = len(SEEDS)
     return {
         "taskGroups": [{
             "taskSpec": {
-                "runnables": [{"script": {"text": worker_script(metadata, smoke=smoke)}}],
+                "runnables": [{"script": {"text": worker_script(metadata)}}],
                 "computeResource": {"cpuMilli": 4000, "memoryMib": 14336},
                 "maxRetryCount": 0, "maxRunDuration": f"{duration}s",
             },
@@ -133,7 +130,7 @@ def build_job(metadata: dict, *, smoke: bool) -> dict:
             }}],
         },
         "logsPolicy": {"destination": "CLOUD_LOGGING"},
-        "labels": {"experiment": "escher-chance-36h", "stage": "smoke" if smoke else "train",
+        "labels": {"experiment": "escher-chance-36h", "stage": "train",
                    "source-sha": metadata["archive_sha256"][:32]},
     }
 
@@ -159,13 +156,11 @@ def prepare(args: argparse.Namespace) -> dict:
         "machine_type": MACHINE_TYPE, "training_seconds_per_seed": TRAINING_SECONDS,
         "max_run_seconds": args.max_run_seconds, "remote_root": remote_root,
         "source_uri": remote_root + "/source/source.tar.gz",
-        "smoke_job": args.run_id + "-smoke", "production_job": args.run_id + "-train",
+        "production_job": args.run_id + "-train",
     }
-    metadata["job_sha256"] = {}
-    for filename, smoke in (("smoke_job.json", True), ("production_job.json", False)):
-        path = output / filename
-        path.write_text(json.dumps(build_job(metadata, smoke=smoke), indent=2) + "\n")
-        metadata["job_sha256"][filename] = hashlib.sha256(path.read_bytes()).hexdigest()
+    path = output / "production_job.json"
+    path.write_text(json.dumps(build_job(metadata), indent=2) + "\n")
+    metadata["job_sha256"] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()}
     (output / "launch.json").write_text(json.dumps(metadata, indent=2) + "\n")
     return metadata
 

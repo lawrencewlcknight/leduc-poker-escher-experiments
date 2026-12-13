@@ -41,31 +41,33 @@ def test_prepared_snapshot_and_exact_vm_resources(tmp_path):
         assert snapshot["experiment_id"] == 51
         for name, record in snapshot["files"].items():
             assert hashlib.sha256(handle.extractfile(name).read()).hexdigest() == record["sha256"]
-    for filename, tasks in (("smoke_job.json", 1), ("production_job.json", 5)):
-        path = args.output_dir / filename
-        assert hashlib.sha256(path.read_bytes()).hexdigest() == metadata["job_sha256"][filename]
-        job = json.loads(path.read_text())
-        group = job["taskGroups"][0]
-        assert group["taskCount"] == group["parallelism"] == tasks
-        assert group["taskCountPerNode"] == 1
-        spec = group["taskSpec"]
-        assert spec["computeResource"] == {"cpuMilli": 4000, "memoryMib": 14336}
-        assert spec["maxRetryCount"] == 0
-        assert spec["maxRunDuration"] == ("7200s" if tasks == 1 else "259200s")
-        policy = job["allocationPolicy"]["instances"][0]["policy"]
-        assert policy["machineType"] == "n2-standard-4"
-        assert policy["provisioningModel"] == "STANDARD"
-        script = spec["runnables"][0]["script"]["text"]
-        assert '--stage train --seed "$SEED"' in script
-        assert '--stage evaluate --seed "$SEED"' in script
-        assert ("--smoke" in script) == (tasks == 1)
-        assert 'SEEDS=(1234 2025 31415 27182 16180)' in script or tasks == 1
-        assert 'sha256sum --check --strict' in script
-        assert 'while sleep 300' in script
-        assert 'trap finish EXIT' in script
-        worker = tmp_path / f"worker-{tasks}.sh"
-        worker.write_text(script)
-        subprocess.run(["bash", "-n", str(worker)], check=True)
+    assert "smoke_job" not in metadata
+    assert not (args.output_dir / "smoke_job.json").exists()
+    assert set(metadata["job_sha256"]) == {"production_job.json"}
+    path = args.output_dir / "production_job.json"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == metadata["job_sha256"][path.name]
+    job = json.loads(path.read_text())
+    group = job["taskGroups"][0]
+    assert group["taskCount"] == group["parallelism"] == 5
+    assert group["taskCountPerNode"] == 1
+    spec = group["taskSpec"]
+    assert spec["computeResource"] == {"cpuMilli": 4000, "memoryMib": 14336}
+    assert spec["maxRetryCount"] == 0
+    assert spec["maxRunDuration"] == "259200s"
+    policy = job["allocationPolicy"]["instances"][0]["policy"]
+    assert policy["machineType"] == "n2-standard-4"
+    assert policy["provisioningModel"] == "STANDARD"
+    script = spec["runnables"][0]["script"]["text"]
+    assert '--stage train --seed "$SEED"' in script
+    assert '--stage evaluate --seed "$SEED"' in script
+    assert "--smoke" not in script
+    assert 'SEEDS=(1234 2025 31415 27182 16180)' in script
+    assert 'sha256sum --check --strict' in script
+    assert 'while sleep 300' in script
+    assert 'trap finish EXIT' in script
+    worker = tmp_path / "worker.sh"
+    worker.write_text(script)
+    subprocess.run(["bash", "-n", str(worker)], check=True)
     subprocess.run(["bash", "-n", str(LAUNCHER)], check=True)
     with pytest.raises(ValueError, match="empty directory"):
         BATCH.prepare(args)
@@ -78,39 +80,59 @@ def test_task_ceiling_cannot_truncate_training_and_fitting(tmp_path):
         BATCH.prepare(args)
 
 
-def test_launcher_refuses_production_without_matching_successful_smoke(tmp_path):
+def prepared_launcher(tmp_path):
     args = arguments(tmp_path)
     metadata = BATCH.prepare(args)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     mock = bin_dir / "gcloud"
-    mock.write_text('''#!/usr/bin/env bash
-echo "$*" >> "$CALL_LOG"
-if [[ "$*" == *"value(status.state)"* ]]; then echo "$MOCK_STATE";
-elif [[ "$*" == *"value(labels.source-sha)"* ]]; then echo "$MOCK_SOURCE";
-elif [[ "$*" == *"jobs submit"* ]]; then echo SUBMITTED;
-else exit 20; fi
+    mock.write_text(f'''#!{sys.executable}
+import json, os, sys
+with open(os.environ["CALL_LOG"], "a") as handle:
+    handle.write(json.dumps(sys.argv[1:]) + "\\n")
+if sys.argv[1:3] == ["storage", "cp"]:
+    sys.exit(1 if os.environ.get("FAIL_UPLOAD") == os.path.basename(sys.argv[3]) else 0)
+if sys.argv[1:4] == ["batch", "jobs", "submit"]:
+    sys.exit(0)
+# In particular, no smoke-job lookup is available.
+sys.exit(20)
 ''')
     mock.chmod(0o755)
     log = tmp_path / "calls.txt"
     env = dict(os.environ, PREPARED_DIR=str(args.output_dir), PYTHON=sys.executable,
-               PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], CALL_LOG=str(log),
-               MOCK_STATE="RUNNING", MOCK_SOURCE=metadata["archive_sha256"][:32])
-    for state, source in (("RUNNING", metadata["archive_sha256"][:32]),
-                          ("SUCCEEDED", "wrong-source")):
-        env.update(MOCK_STATE=state, MOCK_SOURCE=source)
-        result = subprocess.run(["bash", str(LAUNCHER), "run"], env=env, capture_output=True, text=True)
-        assert result.returncode != 0
-        assert "must succeed" in result.stderr
-        assert "jobs submit" not in log.read_text()
-    env.update(MOCK_STATE="SUCCEEDED", MOCK_SOURCE=metadata["archive_sha256"][:32])
+               PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], CALL_LOG=str(log))
+    return args, metadata, env, log
+
+
+def test_launcher_uploads_and_submits_production_directly(tmp_path):
+    args, metadata, env, log = prepared_launcher(tmp_path)
     result = subprocess.run(["bash", str(LAUNCHER), "run"], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert "jobs submit exp51-test-train" in log.read_text()
-    # A changed VM/worker config must not bypass the prepared smoke contract.
-    (args.output_dir / "production_job.json").write_text("{}")
-    before = log.read_text()
+    assert [json.loads(line) for line in log.read_text().splitlines()] == [
+        ["storage", "cp", str(args.output_dir / "source.tar.gz"), metadata["source_uri"]],
+        ["storage", "cp", str(args.output_dir / "launch.json"),
+         metadata["remote_root"] + "/source/launch.json"],
+        ["batch", "jobs", "submit", "exp51-test-train", "--project", args.project_id,
+         "--location", args.region, "--config", str(args.output_dir / "production_job.json")],
+    ]
+
+
+@pytest.mark.parametrize("filename", ["source.tar.gz", "production_job.json"])
+def test_launcher_verifies_artifacts_before_any_cloud_action(tmp_path, filename):
+    args, _, env, log = prepared_launcher(tmp_path)
+    (args.output_dir / filename).write_text("changed")
     result = subprocess.run(["bash", str(LAUNCHER), "run"], env=env, capture_output=True, text=True)
     assert result.returncode != 0
     assert "changed" in result.stderr
-    assert log.read_text() == before
+    assert not log.exists()
+
+
+@pytest.mark.parametrize("filename", ["source.tar.gz", "launch.json"])
+def test_failed_upload_does_not_submit_production(tmp_path, filename):
+    _, _, env, log = prepared_launcher(tmp_path)
+    env["FAIL_UPLOAD"] = filename
+    result = subprocess.run(["bash", str(LAUNCHER), "run"], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert calls
+    assert all(call[:2] == ["storage", "cp"] for call in calls)
