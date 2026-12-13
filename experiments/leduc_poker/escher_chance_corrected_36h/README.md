@@ -83,11 +83,18 @@ and writes SHA-256 manifests and `production_job.json`. The `run` action uploads
 the prepared source and submits the five production workers directly. No cloud
 smoke job is generated or required; local validation is optional.
 
+The launch target is **`praxis-citron-391817`**, with Batch and all five VMs in
+**`us-central1`**. Results continue to use the existing
+`gs://praxis-citron-391817-leduc-poker-escher-results` bucket in **`europe-west1`**;
+the compute region does not move or recreate the bucket. The worker identity is
+`leduc-escher-runner@praxis-citron-391817.iam.gserviceaccount.com`, which has
+`roles/storage.objectAdmin` on that bucket. These are the launcher's defaults.
+
 ```bash
-export PROJECT_ID=clever-overview-399515
-export REGION=europe-west1
-export BUCKET=gs://clever-overview-399515-leduc-poker-escher-results
-export SA_EMAIL=leduc-escher-runner@clever-overview-399515.iam.gserviceaccount.com
+export PROJECT_ID=praxis-citron-391817
+export REGION=us-central1
+export BUCKET=gs://praxis-citron-391817-leduc-poker-escher-results
+export SA_EMAIL=leduc-escher-runner@praxis-citron-391817.iam.gserviceaccount.com
 export RUN_ID="exp51-chance-$(date -u '+%Y%m%d-%H%M%S')"
 export PREPARED_DIR="$PWD/outputs/$RUN_ID-prepared"
 bash gcp/run_escher_chance_corrected_36h.sh dry-run
@@ -99,6 +106,10 @@ bash gcp/run_escher_chance_corrected_36h.sh status
 
 Production submission verifies the prepared source archive and job checksums
 before upload and submission. Changed archives/job files require fresh preparation.
+Preparation rejects conflicting project, region, bucket or service-account
+settings. Submission also checks the saved target and VM placement before any
+cloud action. **Create a fresh prepared directory after updating the launcher**;
+old snapshots targeting another project or region cannot be submitted.
 Workers install the pinned environment, verify the archive, check the actual
 machine type through instance metadata, save host/runtime details, and upload
 artifacts every five minutes and on exit. A final upload failure fails the task.

@@ -6,18 +6,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON="${PYTHON:-python3}"
 
 if [[ "$ACTION" == "dry-run" ]]; then
-  : "${PROJECT_ID:?Set PROJECT_ID}"
-  : "${REGION:?Set REGION}"
-  : "${BUCKET:?Set BUCKET}"
-  : "${SA_EMAIL:?Set SA_EMAIL}"
   RUN_ID="${RUN_ID:-exp51-chance-$(date -u '+%Y%m%d-%H%M%S')}"
   PREPARED_DIR="${PREPARED_DIR:-/tmp/$RUN_ID}"
-  if [[ "$BUCKET" == gs://* ]]; then BUCKET_ROOT="${BUCKET%/}"; else BUCKET_ROOT="gs://${BUCKET%/}"; fi
-  "$PYTHON" "$SCRIPT_DIR/escher_chance_corrected_36h_batch.py" \
-    --output-dir "$PREPARED_DIR" --run-id "$RUN_ID" \
-    --project-id "$PROJECT_ID" --region "$REGION" \
-    --bucket-root "$BUCKET_ROOT" --service-account "$SA_EMAIL" \
-    --max-run-seconds "${MAX_RUN_SECONDS:-259200}"
+  # The builder owns the Praxis defaults and rejects conflicting old settings.
+  FLAGS=(--output-dir "$PREPARED_DIR" --run-id "$RUN_ID" --max-run-seconds "${MAX_RUN_SECONDS:-259200}")
+  if [[ -n "${PROJECT_ID:-}" ]]; then FLAGS+=(--project-id "$PROJECT_ID"); fi
+  if [[ -n "${REGION:-}" ]]; then FLAGS+=(--region "$REGION"); fi
+  if [[ -n "${SA_EMAIL:-}" ]]; then FLAGS+=(--service-account "$SA_EMAIL"); fi
+  if [[ -n "${BUCKET:-}" ]]; then
+    if [[ "$BUCKET" == gs://* ]]; then BUCKET_ROOT="${BUCKET%/}"; else BUCKET_ROOT="gs://${BUCKET%/}"; fi
+    FLAGS+=(--bucket-root "$BUCKET_ROOT")
+  fi
+  "$PYTHON" "$SCRIPT_DIR/escher_chance_corrected_36h_batch.py" "${FLAGS[@]}"
   echo "Prepared only; no cloud resources were created."
   echo "Set PREPARED_DIR=$PREPARED_DIR for run, status and download."
   exit 0
@@ -40,15 +40,23 @@ REMOTE_ROOT="$(field remote_root)"
 SOURCE_URI="$(field source_uri)"
 
 verify_snapshot() {
-  "$PYTHON" - "$PREPARED_DIR" <<'PY'
+  "$PYTHON" - "$PREPARED_DIR" "$SCRIPT_DIR" <<'PY'
 import hashlib, json, pathlib, sys
+sys.path.insert(0, str(pathlib.Path(sys.argv[2]).parent))
+from gcp.escher_chance_corrected_36h_batch import validate_cloud_target
 root = pathlib.Path(sys.argv[1])
 metadata = json.loads((root / "launch.json").read_text())
+validate_cloud_target(metadata["project_id"], metadata["region"], metadata["remote_root"],
+                      metadata["service_account"])
 expected = {"source.tar.gz": metadata["archive_sha256"],
             "production_job.json": metadata["job_sha256"]["production_job.json"]}
 for name, checksum in expected.items():
     if hashlib.sha256((root / name).read_bytes()).hexdigest() != checksum:
         raise SystemExit(f"Prepared {name} changed: prepare a new snapshot")
+allocation = json.loads((root / "production_job.json").read_text())["allocationPolicy"]
+if (allocation.get("location", {}).get("allowedLocations") != [f"regions/{metadata['region']}"]
+        or allocation.get("serviceAccount", {}).get("email") != metadata["service_account"]):
+    raise SystemExit("Prepared job has the wrong compute region or service account: prepare a new snapshot")
 PY
 }
 

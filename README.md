@@ -139,6 +139,8 @@ extends Experiment 50's corrected learner to five fixed seeds, each receiving
 Six-hour snapshots and the final endpoint receive deferred policy fitting and
 exact neural/empirical exploitability evaluation. The launcher freezes the
 source and directly submits five independent workers without a cloud smoke job.
+Compute runs in `praxis-citron-391817` / `us-central1`; artifacts use the existing
+Praxis Leduc ESCHER results bucket in `europe-west1`.
 
 ### 50. Chance-state value correction (single-seed screen)
 

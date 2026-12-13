@@ -22,8 +22,8 @@ LAUNCHER = ROOT / "gcp/run_escher_chance_corrected_36h.sh"
 
 def arguments(tmp_path):
     return argparse.Namespace(
-        output_dir=tmp_path / "prepared", run_id="exp51-test", project_id="test-project",
-        region="europe-west1", bucket_root="gs://test-bucket", service_account="test@example.invalid",
+        output_dir=tmp_path / "prepared", run_id="exp51-test", project_id=BATCH.PROJECT_ID,
+        region=BATCH.REGION, bucket_root=BATCH.BUCKET_ROOT, service_account=BATCH.SERVICE_ACCOUNT,
         max_run_seconds=259200,
     )
 
@@ -31,6 +31,9 @@ def arguments(tmp_path):
 def test_prepared_snapshot_and_exact_vm_resources(tmp_path):
     args = arguments(tmp_path)
     metadata = BATCH.prepare(args)
+    assert metadata["project_id"] == "praxis-citron-391817"
+    assert metadata["region"] == "us-central1"
+    assert metadata["remote_root"] == "gs://praxis-citron-391817-leduc-poker-escher-results/exp51-test"
     assert metadata["training_seconds_per_seed"] == 129600
     assert metadata["seeds"] == [1234, 2025, 31415, 27182, 16180]
     archive = args.output_dir / "source.tar.gz"
@@ -47,6 +50,10 @@ def test_prepared_snapshot_and_exact_vm_resources(tmp_path):
     path = args.output_dir / "production_job.json"
     assert hashlib.sha256(path.read_bytes()).hexdigest() == metadata["job_sha256"][path.name]
     job = json.loads(path.read_text())
+    assert job["allocationPolicy"]["location"] == {"allowedLocations": ["regions/us-central1"]}
+    assert job["allocationPolicy"]["serviceAccount"]["email"] == (
+        "leduc-escher-runner@praxis-citron-391817.iam.gserviceaccount.com"
+    )
     group = job["taskGroups"][0]
     assert group["taskCount"] == group["parallelism"] == 5
     assert group["taskCountPerNode"] == 1
@@ -78,6 +85,39 @@ def test_task_ceiling_cannot_truncate_training_and_fitting(tmp_path):
     args.max_run_seconds = 129600
     with pytest.raises(ValueError, match="must exceed"):
         BATCH.prepare(args)
+
+
+def test_launcher_defaults_prepare_praxis_without_cloud_actions(tmp_path):
+    args = arguments(tmp_path)
+    env = dict(os.environ, PREPARED_DIR=str(args.output_dir), RUN_ID=args.run_id, PYTHON=sys.executable)
+    for name in ("PROJECT_ID", "REGION", "BUCKET", "SA_EMAIL", "MAX_RUN_SECONDS"):
+        env.pop(name, None)
+    result = subprocess.run(["bash", str(LAUNCHER), "dry-run"], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    metadata = json.loads((args.output_dir / "launch.json").read_text())
+    assert metadata["project_id"] == args.project_id
+    assert metadata["region"] == args.region
+    assert metadata["service_account"] == args.service_account
+    assert metadata["remote_root"] == args.bucket_root + "/" + args.run_id
+    assert "Prepared only" in result.stdout
+
+
+@pytest.mark.parametrize("name,value", [
+    ("PROJECT_ID", "clever-overview-399515"),
+    ("REGION", "europe-west1"),
+    ("BUCKET", "gs://clever-overview-399515-leduc-poker-escher-results"),
+    ("SA_EMAIL", "leduc-escher-runner@clever-overview-399515.iam.gserviceaccount.com"),
+])
+def test_launcher_rejects_stale_environment_before_preparing(tmp_path, name, value):
+    args = arguments(tmp_path)
+    env = dict(os.environ, PREPARED_DIR=str(args.output_dir), RUN_ID=args.run_id, PYTHON=sys.executable,
+               PROJECT_ID=args.project_id, REGION=args.region, BUCKET=args.bucket_root,
+               SA_EMAIL=args.service_account)
+    env[name] = value
+    result = subprocess.run(["bash", str(LAUNCHER), "dry-run"], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "Experiment 51 requires" in result.stderr
+    assert not args.output_dir.exists()
 
 
 def prepared_launcher(tmp_path):
@@ -124,6 +164,37 @@ def test_launcher_verifies_artifacts_before_any_cloud_action(tmp_path, filename)
     result = subprocess.run(["bash", str(LAUNCHER), "run"], env=env, capture_output=True, text=True)
     assert result.returncode != 0
     assert "changed" in result.stderr
+    assert not log.exists()
+
+
+@pytest.mark.parametrize("name,value", [
+    ("project_id", "clever-overview-399515"),
+    ("region", "europe-west1"),
+    ("remote_root", "gs://clever-overview-399515-leduc-poker-escher-results/exp51-test"),
+    ("service_account", "leduc-escher-runner@clever-overview-399515.iam.gserviceaccount.com"),
+])
+def test_launcher_rejects_old_prepared_target_before_any_cloud_action(tmp_path, name, value):
+    args, metadata, env, log = prepared_launcher(tmp_path)
+    metadata[name] = value
+    (args.output_dir / "launch.json").write_text(json.dumps(metadata))
+    result = subprocess.run(["bash", str(LAUNCHER), "run"], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "Experiment 51 requires" in result.stderr
+    assert not log.exists()
+
+
+@pytest.mark.parametrize("allocation_field", ["location", "serviceAccount"])
+def test_launcher_rejects_inconsistent_prepared_allocation(tmp_path, allocation_field):
+    args, metadata, env, log = prepared_launcher(tmp_path)
+    path = args.output_dir / "production_job.json"
+    job = json.loads(path.read_text())
+    del job["allocationPolicy"][allocation_field]
+    path.write_text(json.dumps(job))
+    metadata["job_sha256"][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    (args.output_dir / "launch.json").write_text(json.dumps(metadata))
+    result = subprocess.run(["bash", str(LAUNCHER), "run"], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "wrong compute region or service account" in result.stderr
     assert not log.exists()
 
 

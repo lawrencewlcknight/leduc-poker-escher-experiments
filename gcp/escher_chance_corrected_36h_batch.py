@@ -20,6 +20,24 @@ from gcp.escher_chance_value_ablation_batch import freeze_source
 
 MODULE = "experiments.leduc_poker.escher_chance_corrected_36h.run"
 MAX_RUN_SECONDS = 72 * 3600
+PROJECT_ID = "praxis-citron-391817"
+REGION = "us-central1"
+# This existing bucket remains in europe-west1; REGION controls compute only.
+BUCKET_ROOT = f"gs://{PROJECT_ID}-leduc-poker-escher-results"
+SERVICE_ACCOUNT = f"leduc-escher-runner@{PROJECT_ID}.iam.gserviceaccount.com"
+
+
+def validate_cloud_target(project_id: str, region: str, bucket_root: str,
+                          service_account: str) -> None:
+    """Reject stale environment settings and prepared launches for other targets."""
+    expected = {"project_id": PROJECT_ID, "region": REGION, "service_account": SERVICE_ACCOUNT}
+    actual = {"project_id": project_id, "region": region, "service_account": service_account}
+    for name, value in expected.items():
+        if actual[name] != value:
+            raise ValueError(f"Experiment 51 requires {name}={value}; prepare a new snapshot")
+    if bucket_root.rstrip("/") != BUCKET_ROOT and not bucket_root.startswith(BUCKET_ROOT + "/"):
+        raise ValueError(f"Experiment 51 requires the existing europe-west1 bucket {BUCKET_ROOT}; "
+                         "prepare a new snapshot")
 
 
 def worker_script(metadata: dict) -> str:
@@ -123,6 +141,7 @@ def build_job(metadata: dict) -> dict:
             "taskCount": tasks, "parallelism": tasks, "taskCountPerNode": 1,
         }],
         "allocationPolicy": {
+            "location": {"allowedLocations": [f"regions/{metadata['region']}"]},
             "serviceAccount": {"email": metadata["service_account"]},
             "instances": [{"policy": {
                 "machineType": MACHINE_TYPE, "provisioningModel": "STANDARD",
@@ -136,6 +155,7 @@ def build_job(metadata: dict) -> dict:
 
 
 def prepare(args: argparse.Namespace) -> dict:
+    validate_cloud_target(args.project_id, args.region, args.bucket_root, args.service_account)
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,28}[a-z0-9]", args.run_id):
         raise ValueError("run-id must be 2-30 lowercase letters, digits or hyphens")
     if not args.bucket_root.startswith("gs://"):
@@ -169,10 +189,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
-    parser.add_argument("--project-id", required=True)
-    parser.add_argument("--region", required=True)
-    parser.add_argument("--bucket-root", required=True)
-    parser.add_argument("--service-account", required=True)
+    parser.add_argument("--project-id", default=PROJECT_ID)
+    parser.add_argument("--region", default=REGION)
+    parser.add_argument("--bucket-root", default=BUCKET_ROOT)
+    parser.add_argument("--service-account", default=SERVICE_ACCOUNT)
     parser.add_argument("--max-run-seconds", type=int, default=MAX_RUN_SECONDS)
     args = parser.parse_args()
     try:
