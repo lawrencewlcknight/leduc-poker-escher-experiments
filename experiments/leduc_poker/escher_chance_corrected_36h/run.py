@@ -46,8 +46,9 @@ def checkpoint_requests(config: dict, progress: dict, manifest: list[dict]) -> t
     return times, nodes
 
 
-def run_training(root: Path, seed: int, *, smoke: bool = False) -> dict:
-    config = build_config(smoke=smoke)
+def run_training(root: Path, seed: int, *, smoke: bool = False,
+                 config_builder=build_config) -> dict:
+    config = config_builder(smoke=smoke)
     directory = seed_directory(root, seed) / "training"
     success = directory / "TRAINING_SUCCESS.json"
     provenance = source_provenance()
@@ -139,8 +140,8 @@ def run_training(root: Path, seed: int, *, smoke: bool = False) -> dict:
         raise RuntimeError("Policy fitting/evaluation occurred inside the training budget")
     freeze(solver, latest, final=True)
     record = {
-        "status": "complete", "experiment_id": EXPERIMENT_ID,
-        "experiment_name": EXPERIMENT_NAME, "seed": seed, "smoke": smoke,
+        "status": "complete", "experiment_id": config["experiment_id"],
+        "experiment_name": config["experiment_name"], "seed": seed, "smoke": smoke,
         "config_sha256": digest_config(config), "provenance": provenance,
         "training_summary": summary, "outer_seconds": time.perf_counter() - started,
         "peak_rss_mib": peak_rss_mib(), "num_checkpoints": len(manifest),
@@ -153,14 +154,16 @@ def run_training(root: Path, seed: int, *, smoke: bool = False) -> dict:
     return record
 
 
-def run_evaluation(root: Path, seed: int, *, smoke: bool = False) -> list[dict]:
+def run_evaluation(root: Path, seed: int, *, smoke: bool = False,
+                   config_builder=build_config) -> list[dict]:
+    config = config_builder(smoke=smoke)
     directory = seed_directory(root, seed)
     started = time.perf_counter()
     rows = evaluate_checkpoints(directory / "training", directory / "evaluation",
-                                build_config(smoke=smoke), seed)
+                                config, seed)
     success = directory / "evaluation" / "EVALUATION_SUCCESS.json"
     record = read_json(success)
-    record.update(experiment_id=EXPERIMENT_ID, smoke=smoke, peak_rss_mib=peak_rss_mib(),
+    record.update(experiment_id=config["experiment_id"], smoke=smoke, peak_rss_mib=peak_rss_mib(),
                   evaluation_invocation_seconds=time.perf_counter() - started,
                   checkpoint_metrics_sha256=sha256(success.parent / "checkpoint_metrics.csv"))
     write_json(success, record)
@@ -176,8 +179,8 @@ def statistics(values: list[float]) -> dict:
             "standard_error": sd / math.sqrt(len(values)), "min": min(values), "max": max(values)}
 
 
-def aggregate(root: Path, *, smoke: bool = False) -> dict:
-    config = build_config(smoke=smoke)
+def aggregate(root: Path, *, smoke: bool = False, config_builder=build_config) -> dict:
+    config = config_builder(smoke=smoke)
     metrics, endpoints, sources, runtimes = [], [], set(), set()
     for seed in SEEDS:
         directory = seed_directory(root, seed)
@@ -214,7 +217,7 @@ def aggregate(root: Path, *, smoke: bool = False) -> dict:
     if len(sources) != 1 or len(runtimes) != 1:
         raise RuntimeError("Cannot aggregate seeds from different source snapshots or runtimes")
     result = {
-        "experiment_id": EXPERIMENT_ID, "experiment_name": EXPERIMENT_NAME,
+        "experiment_id": config["experiment_id"], "experiment_name": config["experiment_name"],
         "smoke": smoke, "num_seeds": len(SEEDS), "seeds": list(SEEDS),
         "training_seconds_per_seed": config["training_wall_clock_seconds"],
         "config_sha256": digest_config(config), "source_sha256": next(iter(sources)),
@@ -248,8 +251,8 @@ def aggregate(root: Path, *, smoke: bool = False) -> dict:
     return result
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(*, config_builder=build_config, description=__doc__) -> None:
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--stage", choices=("train", "evaluate", "aggregate", "all"), required=True)
     parser.add_argument("--seed", type=int, choices=SEEDS)
     parser.add_argument("--output-root", type=Path, required=True)
@@ -261,11 +264,11 @@ def main() -> None:
         parser.error("aggregate always requires all five seeds; omit --seed")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.stage in ("train", "all"):
-        run_training(args.output_root, args.seed, smoke=args.smoke)
+        run_training(args.output_root, args.seed, smoke=args.smoke, config_builder=config_builder)
     if args.stage in ("evaluate", "all"):
-        run_evaluation(args.output_root, args.seed, smoke=args.smoke)
+        run_evaluation(args.output_root, args.seed, smoke=args.smoke, config_builder=config_builder)
     if args.stage == "aggregate":
-        aggregate(args.output_root, smoke=args.smoke)
+        aggregate(args.output_root, smoke=args.smoke, config_builder=config_builder)
 
 
 if __name__ == "__main__":

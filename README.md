@@ -114,7 +114,8 @@ The repository is organised so that each experiment can be run independently whi
 │       ├── escher_all_large_memory_distillation_audit/ # Experiment 48
 │       ├── escher_paper_36h_trajectory/           # Experiment 49
 │       ├── escher_chance_value_ablation/         # Experiment 50
-│       └── escher_chance_corrected_36h/          # Experiment 51
+│       ├── escher_chance_corrected_36h/          # Experiment 51
+│       └── escher_author_defaults_36h/           # Experiment 52
 ├── docs/
 │   └── OUTPUT_CONVENTIONS.md
 ├── notebooks/                                        # Original notebook archive
@@ -130,6 +131,15 @@ The repository is organised so that each experiment can be run independently whi
 ```
 
 ## Experiments
+
+### 52. Author-default architecture and replay, five seeds × 36 hours
+
+[`experiments/leduc_poker/escher_author_defaults_36h/`](experiments/leduc_poker/escher_author_defaults_36h/README.md)
+changes Experiment 51's networks to `(256, 128)` with LayerNorm and shared
+linear action outputs, and sets every replay-buffer capacity to 100,000.
+It retains chance correction, five seeds, 36 active training hours per seed,
+the same deferred policy-fit budget and five `n2-standard-4` VMs in Praxis /
+`us-central1`, using the existing `europe-west1` bucket. No cloud smoke job is required.
 
 ### 51. Five-seed, 36-hour chance-corrected ESCHER
 

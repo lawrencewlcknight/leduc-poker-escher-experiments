@@ -28,32 +28,34 @@ SERVICE_ACCOUNT = f"leduc-escher-runner@{PROJECT_ID}.iam.gserviceaccount.com"
 
 
 def validate_cloud_target(project_id: str, region: str, bucket_root: str,
-                          service_account: str) -> None:
+                          service_account: str, *, experiment_id: int = EXPERIMENT_ID) -> None:
     """Reject stale environment settings and prepared launches for other targets."""
     expected = {"project_id": PROJECT_ID, "region": REGION, "service_account": SERVICE_ACCOUNT}
     actual = {"project_id": project_id, "region": region, "service_account": service_account}
     for name, value in expected.items():
         if actual[name] != value:
-            raise ValueError(f"Experiment 51 requires {name}={value}; prepare a new snapshot")
+            raise ValueError(f"Experiment {experiment_id} requires {name}={value}; prepare a new snapshot")
     if bucket_root.rstrip("/") != BUCKET_ROOT and not bucket_root.startswith(BUCKET_ROOT + "/"):
-        raise ValueError(f"Experiment 51 requires the existing europe-west1 bucket {BUCKET_ROOT}; "
+        raise ValueError(f"Experiment {experiment_id} requires the existing europe-west1 bucket {BUCKET_ROOT}; "
                          "prepare a new snapshot")
 
 
 def worker_script(metadata: dict) -> str:
     q = shlex.quote
+    experiment = f"exp{int(metadata['experiment_id'])}"
+    module = metadata.get("worker_module", MODULE)
     return f'''#!/usr/bin/env bash
 set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 PYTHONFAULTHANDLER=1
 export CUDA_VISIBLE_DEVICES="" TF_CPP_MIN_LOG_LEVEL=1
 export TF_NUM_INTRAOP_THREADS=4 TF_NUM_INTEROP_THREADS=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1
-export MPLCONFIGDIR=/tmp/exp51-matplotlib XDG_CACHE_HOME=/tmp/exp51-cache
-export UV_CACHE_DIR=/tmp/exp51-uv-cache UV_PYTHON_INSTALL_DIR=/tmp/exp51-uv-python
+export MPLCONFIGDIR=/tmp/{experiment}-matplotlib XDG_CACHE_HOME=/tmp/{experiment}-cache
+export UV_CACHE_DIR=/tmp/{experiment}-uv-cache UV_PYTHON_INSTALL_DIR=/tmp/{experiment}-uv-python
 SEEDS=({' '.join(str(s) for s in SEEDS)})
 TASK_INDEX="${{BATCH_TASK_INDEX:?Missing Batch task index}}"
 [[ "$TASK_INDEX" =~ ^[0-{len(SEEDS) - 1}]$ ]] || {{ echo "Invalid task index" >&2; exit 2; }}
 SEED="${{SEEDS[$TASK_INDEX]}}"
-WORK_ROOT="/workspace/exp51-seed-$SEED"
+WORK_ROOT="/workspace/{experiment}-seed-$SEED"
 REPOSITORY="$WORK_ROOT/repository"
 OUTPUT_ROOT="$WORK_ROOT/output"
 SEED_DIR="$OUTPUT_ROOT/seed_$SEED"
@@ -89,8 +91,8 @@ echo "$SOURCE_SHA256  $WORK_ROOT/source.tar.gz" | sha256sum --check --strict
 tar -xzf "$WORK_ROOT/source.tar.gz" -C "$REPOSITORY"
 cp "$REPOSITORY/SOURCE_SNAPSHOT.json" "$SEED_DIR/SOURCE_SNAPSHOT.json"
 printf '%s\\n' "$SOURCE_SHA256" > "$SEED_DIR/source_archive_sha256.txt"
-curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/tmp/exp51-uv-bin UV_NO_MODIFY_PATH=1 sh
-export PATH="/tmp/exp51-uv-bin:$PATH"
+curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/tmp/{experiment}-uv-bin UV_NO_MODIFY_PATH=1 sh
+export PATH="/tmp/{experiment}-uv-bin:$PATH"
 uv python install 3.9
 uv venv --python 3.9 --seed "$WORK_ROOT/venv"
 source "$WORK_ROOT/venv/bin/activate"
@@ -120,9 +122,9 @@ curl --fail --silent --show-error --retry 3 -H 'Metadata-Flavor: Google' \\
 ) &
 UPLOAD_PID=$!
 cd "$REPOSITORY"
-python -m {MODULE} --stage train --seed "$SEED" --output-root "$OUTPUT_ROOT"
+python -m {module} --stage train --seed "$SEED" --output-root "$OUTPUT_ROOT"
 # A fresh process releases the learner's TensorFlow/replay memory before fitting policies.
-python -m {MODULE} --stage evaluate --seed "$SEED" --output-root "$OUTPUT_ROOT"
+python -m {module} --stage evaluate --seed "$SEED" --output-root "$OUTPUT_ROOT"
 '''
 
 
@@ -149,13 +151,15 @@ def build_job(metadata: dict) -> dict:
             }}],
         },
         "logsPolicy": {"destination": "CLOUD_LOGGING"},
-        "labels": {"experiment": "escher-chance-36h", "stage": "train",
+        "labels": {"experiment": metadata.get("experiment_label", "escher-chance-36h"), "stage": "train",
                    "source-sha": metadata["archive_sha256"][:32]},
     }
 
 
-def prepare(args: argparse.Namespace) -> dict:
-    validate_cloud_target(args.project_id, args.region, args.bucket_root, args.service_account)
+def prepare(args: argparse.Namespace, *, experiment_id: int = EXPERIMENT_ID,
+            module: str = MODULE, experiment_label: str = "escher-chance-36h") -> dict:
+    validate_cloud_target(args.project_id, args.region, args.bucket_root, args.service_account,
+                          experiment_id=experiment_id)
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,28}[a-z0-9]", args.run_id):
         raise ValueError("run-id must be 2-30 lowercase letters, digits or hyphens")
     if not args.bucket_root.startswith("gs://"):
@@ -166,11 +170,12 @@ def prepare(args: argparse.Namespace) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError("Use an empty directory to preserve prepared source snapshots")
-    frozen = freeze_source(ROOT, output / "source.tar.gz", experiment_id=EXPERIMENT_ID,
-                           required_module=MODULE)
+    frozen = freeze_source(ROOT, output / "source.tar.gz", experiment_id=experiment_id,
+                           required_module=module)
     remote_root = args.bucket_root.rstrip("/") + "/" + args.run_id
     metadata = {
-        **frozen, "experiment_id": EXPERIMENT_ID, "run_id": args.run_id,
+        **frozen, "experiment_id": experiment_id, "run_id": args.run_id,
+        "worker_module": module, "experiment_label": experiment_label,
         "project_id": args.project_id, "region": args.region,
         "service_account": args.service_account, "seeds": list(SEEDS),
         "machine_type": MACHINE_TYPE, "training_seconds_per_seed": TRAINING_SECONDS,
@@ -185,8 +190,9 @@ def prepare(args: argparse.Namespace) -> dict:
     return metadata
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(*, experiment_id: int = EXPERIMENT_ID, module: str = MODULE,
+         experiment_label: str = "escher-chance-36h", description: str = __doc__) -> None:
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--project-id", default=PROJECT_ID)
@@ -196,7 +202,8 @@ def main() -> None:
     parser.add_argument("--max-run-seconds", type=int, default=MAX_RUN_SECONDS)
     args = parser.parse_args()
     try:
-        metadata = prepare(args)
+        metadata = prepare(args, experiment_id=experiment_id, module=module,
+                           experiment_label=experiment_label)
     except ValueError as error:
         parser.error(str(error))
     print(json.dumps({k: v for k, v in metadata.items() if k != "snapshot_manifest"}, indent=2))

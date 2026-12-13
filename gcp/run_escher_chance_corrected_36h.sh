@@ -43,9 +43,11 @@ verify_snapshot() {
   "$PYTHON" - "$PREPARED_DIR" "$SCRIPT_DIR" <<'PY'
 import hashlib, json, pathlib, sys
 sys.path.insert(0, str(pathlib.Path(sys.argv[2]).parent))
-from gcp.escher_chance_corrected_36h_batch import validate_cloud_target
+from gcp.escher_chance_corrected_36h_batch import EXPERIMENT_ID, MODULE, validate_cloud_target
 root = pathlib.Path(sys.argv[1])
 metadata = json.loads((root / "launch.json").read_text())
+if metadata["experiment_id"] != EXPERIMENT_ID or metadata.get("worker_module", MODULE) != MODULE:
+    raise SystemExit(f"Prepared bundle belongs to a different experiment; expected Experiment {EXPERIMENT_ID}")
 validate_cloud_target(metadata["project_id"], metadata["region"], metadata["remote_root"],
                       metadata["service_account"])
 expected = {"source.tar.gz": metadata["archive_sha256"],
